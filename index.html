@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mes réunions</title>
+<meta name="description" content="Transcrit une réunion en direct sur iPhone et prépare le texte pour rédiger le compte rendu avec Claude.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Réunions">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#14213d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-512.png">
+<style>
+:root{--bg:#14213d;--card:#1d2d50;--ink:#f5f7fb;--mute:#a9b4cc;--red:#e63946;--ok:#2ec4b6;--line:#2c3e66}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);-webkit-tap-highlight-color:transparent}
+main{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:30px;line-height:1.1;margin:12px 0 4px}
+h2{font-size:20px;margin:24px 0 8px}
+p{margin:6px 0}
+.mute{color:var(--mute);font-size:15px}
+label{display:block;font-size:15px;color:var(--mute);margin:14px 0 4px}
+input,textarea{width:100%;font:inherit;font-size:17px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+textarea{min-height:90px}
+button{font:inherit;font-weight:600;border:0;border-radius:14px;padding:14px 18px;min-height:52px;color:var(--ink);background:var(--card);cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--ok);outline-offset:2px}
+button.main{background:var(--ok);color:#06231f;width:100%}
+button.danger{background:var(--red)}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.row button{flex:1 1 140px}
+.hidden{display:none!important}
+#rec{display:grid;place-items:center;gap:14px;padding:24px 0 8px}
+#big{width:180px;height:180px;border-radius:50%;background:var(--red);font-size:22px;box-shadow:0 0 0 10px rgba(230,57,70,.18)}
+#big.on{animation:pulse 1.6s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 22px rgba(230,57,70,.05)}}
+@media(prefers-reduced-motion:reduce){#big.on{animation:none}}
+#timer{font-size:44px;font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:1px}
+#status{min-height:24px;text-align:center}
+#live{background:var(--card);border-radius:14px;padding:12px 14px;max-height:42vh;overflow-y:auto;font-size:16px}
+#live p{margin:0 0 8px}
+#live time{color:var(--mute);font-size:13px;margin-right:6px;font-variant-numeric:tabular-nums}
+#interim{color:var(--mute);font-style:italic}
+.item{background:var(--card);border-radius:14px;padding:12px 14px;margin:8px 0;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.item b{display:block}
+.item button{min-height:44px;padding:8px 14px;background:var(--line)}
+.msg{background:#3a1f2b;border-left:4px solid var(--red);border-radius:10px;padding:10px 12px;margin:12px 0}
+.tip{background:var(--card);border-radius:12px;padding:10px 12px;font-size:15px;color:var(--mute)}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ok);color:#06231f;font-weight:600;padding:10px 16px;border-radius:12px}
+</style>
+</head>
+<body>
+<main>
+
+<!-- Accueil -->
+<section id="home">
+  <h1>Mes réunions</h1>
+  <p class="mute">Votre iPhone écrit la réunion en direct. À la fin, un bouton envoie le texte à Claude, qui rédige le compte rendu.</p>
+  <label for="title">Nom de la réunion</label>
+  <input id="title" placeholder="Ex. Réunion de chantier" autocomplete="off">
+  <label for="people">Participants (facultatif)</label>
+  <textarea id="people" placeholder="Un nom par ligne. Ça aide Claude à reconnaître qui parle."></textarea>
+  <div id="noSR" class="msg hidden">La transcription n'est pas disponible ici. Ouvrez cette page dans <b>Safari</b> sur votre iPhone, et vérifiez que Siri et la dictée sont activés (Réglages, puis Général, puis Clavier, puis « Activer la dictée »).</div>
+  <p style="margin-top:18px"><button class="main" id="go">Démarrer une réunion</button></p>
+  <p class="tip">Avant de commencer : branchez le téléphone si possible, posez-le au milieu de la table et laissez cette appli ouverte. Si l'écran se verrouille ou si vous changez d'appli, la transcription se met en pause.</p>
+  <h2 id="histT" class="hidden">Réunions précédentes</h2>
+  <div id="hist"></div>
+</section>
+
+<!-- Enregistrement -->
+<section id="recS" class="hidden">
+  <h1 id="recTitle">Réunion</h1>
+  <div id="rec">
+    <button id="big" aria-label="Mettre en pause ou reprendre">Pause</button>
+    <div id="timer">00:00</div>
+    <div id="status" class="mute"></div>
+  </div>
+  <div id="live" aria-live="polite"><div id="lines"></div><p id="interim"></p></div>
+  <p style="margin-top:14px"><button class="main danger" id="stop">Terminer la réunion</button></p>
+</section>
+
+<!-- Fin -->
+<section id="endS" class="hidden">
+  <h1 id="endTitle">Réunion terminée</h1>
+  <p class="mute" id="endInfo"></p>
+  <h2>Obtenir le compte rendu</h2>
+  <p>Touchez « Envoyer à Claude », puis choisissez l'appli <b>Claude</b> dans la liste. Claude vous demandera qui parle, puis rédigera le compte rendu.</p>
+  <div class="row" style="margin-top:12px">
+    <button class="main" id="share">Envoyer à Claude</button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button id="copy">Copier le texte</button>
+    <button id="mail">Envoyer par mail</button>
+  </div>
+  <h2>Transcription</h2>
+  <div id="endText" class="tip" style="white-space:pre-wrap;max-height:40vh;overflow-y:auto"></div>
+  <div class="row" style="margin-top:16px">
+    <button id="back">Retour à l'accueil</button>
+    <button id="del">Supprimer</button>
+  </div>
+</section>
+
+<div id="toast" class="hidden" role="status"></div>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const KEY = 'reunions-v1';
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+let meetings = [];
+try { meetings = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { meetings = []; }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(meetings)); } catch (e) {} };
+
+let cur = null, rec = null, running = false, paused = false;
+let elapsedBefore = 0, startedAt = 0, tick = null, wake = null;
+
+const pad = n => String(n).padStart(2, '0');
+const fmt = ms => { const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + ':' : '') + pad(m) + ':' + pad(s % 60); };
+const elapsed = () => elapsedBefore + (running && !paused ? Date.now() - startedAt : 0);
+const show = id => { for (const s of ['home', 'recS', 'endS']) $(s).classList.toggle('hidden', s !== id); window.scrollTo(0, 0); };
+const toast = t => { const el = $('toast'); el.textContent = t; el.classList.remove('hidden'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.add('hidden'), 2500); };
+const dateFr = ts => new Date(ts).toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+
+if (!SR) $('noSR').classList.remove('hidden');
+
+function renderHist() {
+  const list = meetings.slice().reverse();
+  $('histT').classList.toggle('hidden', !list.length);
+  const box = $('hist'); box.textContent = '';
+  for (const m of list) {
+    const d = document.createElement('div'); d.className = 'item';
+    const t = document.createElement('div');
+    const b = document.createElement('b'); b.textContent = m.title;
+    const s = document.createElement('span'); s.className = 'mute'; s.textContent = dateFr(m.date) + ' · ' + fmt(m.duration || 0);
+    t.append(b, s);
+    const btn = document.createElement('button'); btn.textContent = 'Ouvrir';
+    btn.onclick = () => openEnd(m.id);
+    d.append(t, btn); box.append(d);
+  }
+}
+
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) {}
+}
+
+function addLine(seg) {
+  const p = document.createElement('p');
+  const t = document.createElement('time'); t.textContent = fmt(seg.t);
+  p.append(t, document.createTextNode(seg.text));
+  $('lines').append(p);
+  $('live').scrollTop = $('live').scrollHeight;
+}
+
+function listen() {
+  if (!running || paused) return;
+  const r = new SR();
+  r.lang = 'fr-FR'; r.continuous = true; r.interimResults = true;
+  r.onresult = e => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const res = e.results[i], text = res[0].transcript.trim();
+      if (res.isFinal) {
+        if (text) { const seg = { t: elapsed(), text }; cur.segments.push(seg); cur.duration = elapsed(); save(); addLine(seg); }
+      } else interim += res[0].transcript;
+    }
+    $('interim').textContent = interim;
+  };
+  r.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      $('status').textContent = 'Micro refusé. Autorisez le micro pour Safari dans Réglages, puis réessayez.';
+      running = false; setPausedUI(true);
+    } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
+      $('status').textContent = 'Petite coupure, reprise automatique…';
+    }
+  };
+  r.onend = () => { $('interim').textContent = ''; if (running && !paused && rec === r) setTimeout(listen, 300); };
+  rec = r;
+  try { r.start(); $('status').textContent = 'J\'écoute…'; } catch (e) { setTimeout(listen, 800); }
+}
+
+function setPausedUI(p) {
+  $('big').textContent = p ? 'Reprendre' : 'Pause';
+  $('big').classList.toggle('on', !p);
+  if (p) $('status').textContent = $('status').textContent.startsWith('Micro') ? $('status').textContent : 'En pause';
+}
+
+function start() {
+  if (!SR) { $('noSR').classList.remove('hidden'); $('noSR').scrollIntoView(); return; }
+  const people = $('people').value.split('\n').map(s => s.trim()).filter(Boolean);
+  cur = { id: String(Date.now()), title: $('title').value.trim() || 'Réunion', people, date: Date.now(), duration: 0, segments: [] };
+  meetings.push(cur); save();
+  $('recTitle').textContent = cur.title; $('lines').textContent = ''; $('interim').textContent = '';
+  elapsedBefore = 0; startedAt = Date.now(); running = true; paused = false;
+  show('recS'); setPausedUI(false); keepAwake(); listen();
+  tick = setInterval(() => { $('timer').textContent = fmt(elapsed()); }, 500);
+}
+
+function togglePause() {
+  if (!running) { running = true; paused = true; }
+  if (paused) { paused = false; startedAt = Date.now(); setPausedUI(false); keepAwake(); listen(); }
+  else { elapsedBefore = elapsed(); paused = true; const r = rec; rec = null; try { r && r.stop(); } catch (e) {} setPausedUI(true); }
+}
+
+function stop() {
+  cur.duration = elapsed(); running = false; paused = false;
+  const r = rec; rec = null; try { r && r.stop(); } catch (e) {}
+  clearInterval(tick);
+  try { wake && wake.release(); } catch (e) {}
+  save(); openEnd(cur.id);
+}
+
+function promptFor(m) {
+  const lines = m.segments.map(s => '[' + fmt(s.t) + '] ' + s.text).join('\n');
+  return [
+    'Rédige le compte rendu de la réunion ci-dessous.',
+    '',
+    'Réunion : ' + m.title,
+    'Date : ' + dateFr(m.date) + ' (durée ' + fmt(m.duration || 0) + ')',
+    m.people.length ? 'Participants connus : ' + m.people.join(', ') : 'Participants : non renseignés',
+    '',
+    'La transcription a été faite automatiquement par un iPhone : elle ne sépare pas les voix et peut contenir des erreurs de mots.',
+    'Avant de rédiger, repère les différents intervenants d\'après le contexte. Pour chaque voix que tu ne peux pas identifier, demande-moi son prénom et son nom en citant une phrase qu\'elle a dite. Attends mes réponses, puis rédige.',
+    '',
+    'Le compte rendu contient : les participants, les points abordés, les décisions prises, les actions à mener (qui, quoi, pour quand) et les points en suspens.',
+    '',
+    '--- Transcription ---',
+    lines || '(vide)'
+  ].join('\n');
+}
+
+let endId = null;
+function openEnd(id) {
+  const m = meetings.find(x => x.id === id); if (!m) return;
+  endId = id;
+  $('endTitle').textContent = m.title;
+  $('endInfo').textContent = dateFr(m.date) + ' · ' + fmt(m.duration || 0) + ' · ' + m.segments.length + ' phrases';
+  $('endText').textContent = m.segments.map(s => '[' + fmt(s.t) + '] ' + s.text).join('\n') || 'Aucun texte n\'a été capté.';
+  show('endS');
+}
+const endMeeting = () => meetings.find(x => x.id === endId);
+
+async function copyText() {
+  const text = promptFor(endMeeting());
+  try { await navigator.clipboard.writeText(text); toast('Texte copié. Collez-le dans Claude.'); }
+  catch (e) {
+    const ta = document.createElement('textarea'); ta.value = text; document.body.append(ta); ta.select();
+    try { document.execCommand('copy'); toast('Texte copié.'); } catch (e2) { toast('Copie impossible'); }
+    ta.remove();
+  }
+}
+
+$('go').onclick = start;
+$('big').onclick = togglePause;
+$('stop').onclick = stop;
+$('share').onclick = async () => {
+  const m = endMeeting(), text = promptFor(m);
+  if (navigator.share) {
+    try { await navigator.share({ title: 'Compte rendu : ' + m.title, text }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  copyText();
+};
+$('copy').onclick = copyText;
+$('mail').onclick = () => {
+  const m = endMeeting();
+  location.href = 'mailto:?subject=' + encodeURIComponent('Transcription : ' + m.title) + '&body=' + encodeURIComponent(promptFor(m));
+};
+$('back').onclick = () => { renderHist(); show('home'); };
+$('del').onclick = () => {
+  const b = $('del');
+  if (b.dataset.sure) { meetings = meetings.filter(x => x.id !== endId); save(); b.textContent = 'Supprimer'; delete b.dataset.sure; renderHist(); show('home'); }
+  else { b.dataset.sure = '1'; b.textContent = 'Touchez encore pour supprimer'; setTimeout(() => { b.textContent = 'Supprimer'; delete b.dataset.sure; }, 4000); }
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && running && !paused) { keepAwake(); if (!rec) listen(); else { try { rec.start(); } catch (e) {} } }
+});
+
+renderHist();
+}
+</script>
+</body>
+</html>
