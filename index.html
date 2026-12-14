@@ -90,6 +90,8 @@ button.danger{background:var(--red)}
     <div id="timer">00:00</div>
     <div id="status" class="mute"></div>
   </div>
+  <button id="alert" class="main danger hidden" style="margin:6px 0 12px">L'écoute s'est arrêtée. Touchez ici pour la relancer</button>
+  <p class="tip" style="margin:0 0 10px">Gardez l'écran allumé et l'appli ouverte pendant toute la réunion : sinon l'iPhone arrête d'écrire.</p>
   <div id="live" aria-live="polite"><div id="lines"></div><p id="interim"></p></div>
   <p style="margin-top:14px"><button class="main danger" id="stop">Terminer la réunion</button></p>
 </section>
@@ -133,6 +135,7 @@ try { meetings = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { me
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(meetings)); } catch (e) {} };
 
 let cur = null, rec = null, running = false, paused = false;
+let listening = false, downSince = 0, hiddenAt = 0;
 let elapsedBefore = 0, startedAt = 0, tick = null, wake = null;
 
 const pad = n => String(n).padStart(2, '0');
@@ -190,15 +193,36 @@ function listen() {
   r.onerror = e => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       $('status').textContent = 'Micro refusé. Autorisez le micro pour Safari dans Réglages, puis réessayez.';
-      running = false; setPausedUI(true);
+      if (!listening && downSince && Date.now() - downSince > 8000) $('alert').classList.remove('hidden');
     } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
       $('status').textContent = 'Petite coupure, reprise automatique…';
     }
   };
-  r.onend = () => { $('interim').textContent = ''; if (running && !paused && rec === r) setTimeout(listen, 300); };
+  r.onstart = () => { listening = true; noteGap(); downSince = 0; $('alert').classList.add('hidden'); $('status').textContent = 'J\'écoute…'; };
+  r.onend = () => { $('interim').textContent = ''; if (rec === r) { listening = false; if (!downSince) downSince = Date.now(); } if (running && !paused && rec === r) setTimeout(listen, 300); };
   rec = r;
-  try { r.start(); $('status').textContent = 'J\'écoute…'; } catch (e) { setTimeout(listen, 800); }
+  try { r.start(); } catch (e) { setTimeout(listen, 800); }
 }
+
+// Signale dans la transcription les moments où rien n'a pu être écrit
+function noteGap() {
+  if (!cur || !downSince) return;
+  const lost = Date.now() - downSince;
+  if (lost < 30000) return;
+  const seg = { t: elapsed(), text: '(Interruption d\'environ ' + Math.round(lost / 60000) + ' min : rien n\'a été transcrit pendant ce temps.)' };
+  cur.segments.push(seg); save(); addLine(seg);
+}
+
+// Surveillance : relance l'écoute si elle s'arrête, et prévient si elle ne repart pas
+setInterval(() => {
+  if (!running || paused || document.visibilityState !== 'visible') return;
+  if (!listening) {
+    if (!downSince) downSince = Date.now();
+    const down = Date.now() - downSince;
+    if (down > 5000 && (!rec || down % 15000 < 4000)) { const old = rec; rec = null; try { old && old.abort(); } catch (e) {} listen(); }
+    if (down > 10000) { $('alert').classList.remove('hidden'); $('status').textContent = 'L\'écoute est arrêtée'; }
+  }
+}, 4000);
 
 function setPausedUI(p) {
   $('big').textContent = p ? 'Reprendre' : 'Pause';
@@ -212,14 +236,14 @@ function start() {
   cur = { id: String(Date.now()), title: $('title').value.trim() || 'Réunion', people, date: Date.now(), duration: 0, segments: [] };
   meetings.push(cur); save();
   $('recTitle').textContent = cur.title; $('lines').textContent = ''; $('interim').textContent = '';
-  elapsedBefore = 0; startedAt = Date.now(); running = true; paused = false;
+  elapsedBefore = 0; startedAt = Date.now(); running = true; paused = false; listening = false; downSince = 0;
   show('recS'); setPausedUI(false); keepAwake(); listen();
   tick = setInterval(() => { $('timer').textContent = fmt(elapsed()); }, 500);
 }
 
 function togglePause() {
   if (!running) { running = true; paused = true; }
-  if (paused) { paused = false; startedAt = Date.now(); setPausedUI(false); keepAwake(); listen(); }
+  if (paused) { paused = false; startedAt = Date.now(); downSince = 0; listening = false; setPausedUI(false); keepAwake(); listen(); }
   else { elapsedBefore = elapsed(); paused = true; const r = rec; rec = null; try { r && r.stop(); } catch (e) {} setPausedUI(true); }
 }
 
@@ -330,6 +354,7 @@ async function copyText() {
 $('go').onclick = start;
 $('big').onclick = togglePause;
 $('stop').onclick = stop;
+$('alert').onclick = () => { const old = rec; rec = null; try { old && old.abort(); } catch (e) {} listening = false; listen(); };
 $('share').onclick = async () => {
   const m = endMeeting(), text = promptFor(m);
   if (navigator.share) {
@@ -351,7 +376,8 @@ $('del').onclick = () => {
 };
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && running && !paused) { keepAwake(); if (!rec) listen(); else { try { rec.start(); } catch (e) {} } }
+  if (document.visibilityState === 'hidden' && running && !paused) { hiddenAt = Date.now(); if (!downSince) downSince = hiddenAt; }
+  if (document.visibilityState === 'visible' && running && !paused) { keepAwake(); listening = false; const old = rec; rec = null; try { old && old.abort(); } catch (e) {} listen(); }
 });
 
 renderHist(); renderCfg(); retryPending();
