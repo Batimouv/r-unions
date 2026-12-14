@@ -66,7 +66,7 @@ button.danger{background:var(--red)}
   <textarea id="people" placeholder="Un nom par ligne. Ça aide Claude à reconnaître qui parle."></textarea>
   <div id="noSR" class="msg hidden">La transcription n'est pas disponible ici. Ouvrez cette page dans <b>Safari</b> sur votre iPhone, et vérifiez que Siri et la dictée sont activés (Réglages, puis Général, puis Clavier, puis « Activer la dictée »).</div>
   <p style="margin-top:18px"><button class="main" id="go">Démarrer une réunion</button></p>
-  <p class="tip">Avant de commencer : branchez le téléphone si possible, posez-le au milieu de la table et laissez cette appli ouverte. Si l'écran se verrouille ou si vous changez d'appli, la transcription se met en pause.</p>
+  <p class="tip">Avant de commencer : branchez le téléphone si possible, posez-le au milieu de la table et laissez cette appli ouverte. L'appli empêche l'écran de se mettre en veille. Ne le verrouillez pas vous-même et ne changez pas d'appli : l'iPhone n'autorise pas une page web à écouter écran verrouillé. Par sécurité, vous pouvez régler Réglages, Luminosité et affichage, Verrouillage automatique sur « Jamais » et baisser la luminosité.</p>
   <details id="cfg" style="margin-top:16px">
     <summary style="min-height:44px;padding:10px 0;cursor:pointer">Envoi automatique à Claude <span id="cfgState" class="mute"></span></summary>
     <p class="mute">Collez ici la clé GitHub créée pour le dépôt privé « r-unions-transcriptions ». Elle reste sur ce téléphone.</p>
@@ -163,9 +163,16 @@ function renderHist() {
   }
 }
 
+// Empêche la mise en veille : Wake Lock, et en secours une petite vidéo muette en boucle (méthode qui marche sur iPhone)
+const veille = Object.assign(document.createElement('video'), { src: 'eveil.mp4', muted: true, loop: true, playsInline: true });
+veille.setAttribute('playsinline', ''); veille.setAttribute('muted', '');
+veille.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0.01;pointer-events:none;bottom:0;left:0';
+document.body.append(veille);
 async function keepAwake() {
   try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) {}
+  try { await veille.play(); } catch (e) {}
 }
+const letSleep = () => { try { wake && wake.release(); } catch (e) {} try { veille.pause(); } catch (e) {} };
 
 function addLine(seg) {
   const p = document.createElement('p');
@@ -251,7 +258,7 @@ function stop() {
   cur.duration = elapsed(); running = false; paused = false;
   const r = rec; rec = null; try { r && r.stop(); } catch (e) {}
   clearInterval(tick);
-  try { wake && wake.release(); } catch (e) {}
+  letSleep();
   save(); const m = cur; cur = null; openEnd(m.id);
   if (m.segments.length) upload(m);
 }
