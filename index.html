@@ -170,8 +170,9 @@ veille.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0.01;pointer
 document.body.append(veille);
 async function keepAwake() {
   try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) {}
-  try { await veille.play(); } catch (e) {}
 }
+// La vidéo anti-veille ne démarre qu'une fois l'écoute lancée, pour ne jamais gêner le micro
+const veilleOn = () => { if (running && !paused) veille.play().catch(() => {}); };
 const letSleep = () => { try { wake && wake.release(); } catch (e) {} try { veille.pause(); } catch (e) {} };
 
 function addLine(seg) {
@@ -205,7 +206,7 @@ function listen() {
       $('status').textContent = 'Petite coupure, reprise automatique…';
     }
   };
-  r.onstart = () => { listening = true; noteGap(); downSince = 0; $('alert').classList.add('hidden'); $('status').textContent = 'J\'écoute…'; };
+  r.onstart = () => { listening = true; setTimeout(veilleOn, 1500); noteGap(); downSince = 0; $('alert').classList.add('hidden'); $('status').textContent = 'J\'écoute…'; };
   r.onend = () => { $('interim').textContent = ''; if (rec === r) { listening = false; if (!downSince) downSince = Date.now(); } if (running && !paused && rec === r) setTimeout(listen, 300); };
   rec = r;
   try { r.start(); } catch (e) { setTimeout(listen, 800); }
