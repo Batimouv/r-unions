@@ -64,6 +64,11 @@ button.danger{background:var(--red)}
   <input id="title" placeholder="Ex. Réunion de chantier" autocomplete="off">
   <label for="people">Participants (facultatif)</label>
   <textarea id="people" placeholder="Un nom par ligne. Ça aide Claude à reconnaître qui parle."></textarea>
+  <label for="mode">Mode</label>
+  <select id="mode" style="width:100%;font:inherit;font-size:17px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;min-height:48px">
+    <option value="texte">Texte en direct : seulement la voix proche</option>
+    <option value="audio">Enregistrement audio : toutes les voix (nouveau)</option>
+  </select>
   <label for="lang">Langue parlée pendant la réunion</label>
   <select id="lang" style="width:100%;font:inherit;font-size:17px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;min-height:48px">
     <option value="fr-FR">Français</option>
@@ -103,6 +108,7 @@ button.danger{background:var(--red)}
   </div>
   <button id="alert" class="main danger hidden" style="margin:6px 0 12px">L'écoute s'est arrêtée. Touchez ici pour la relancer</button>
   <p class="tip" style="margin:0 0 10px">Gardez l'écran allumé et l'appli ouverte pendant toute la réunion : sinon l'iPhone arrête d'écrire.</p>
+  <div id="levelBox" class="hidden" style="margin:0 0 12px"><p class="mute" style="margin:0 0 6px">Son capté</p><div style="height:14px;background:var(--card);border-radius:7px;overflow:hidden"><div id="level" style="height:100%;width:0;background:var(--ok);transition:width .15s"></div></div></div>
   <div id="live" aria-live="polite"><div id="lines"></div><p id="interim"></p></div>
   <p style="margin-top:14px"><button class="main danger" id="stop">Terminer la réunion</button></p>
 </section>
@@ -115,6 +121,7 @@ button.danger{background:var(--red)}
     <p id="sendMsg" style="margin:0"></p>
     <p style="margin-top:8px"><button id="retry" class="hidden">Réessayer l'envoi</button></p>
   </div>
+  <div id="manual">
   <h2>Obtenir le compte rendu à la main</h2>
   <p>Touchez « Envoyer à Claude », puis choisissez l'appli <b>Claude</b> dans la liste. Claude vous demandera qui parle, puis rédigera le compte rendu.</p>
   <div class="row" style="margin-top:12px">
@@ -124,7 +131,8 @@ button.danger{background:var(--red)}
     <button id="copy">Copier le texte</button>
     <button id="mail">Envoyer par mail</button>
   </div>
-  <h2>Transcription</h2>
+  </div>
+  <h2 id="endTextT">Transcription</h2>
   <div id="endText" class="tip" style="white-space:pre-wrap;max-height:40vh;overflow-y:auto"></div>
   <div class="row" style="margin-top:16px">
     <button id="back">Retour à l'accueil</button>
@@ -234,7 +242,7 @@ function noteGap() {
 
 // Surveillance : relance l'écoute si elle s'arrête, et prévient si elle ne repart pas
 setInterval(() => {
-  if (!running || paused || document.visibilityState !== 'visible') return;
+  if (!running || paused || document.visibilityState !== 'visible' || (cur && cur.mode === 'audio')) return;
   if (!listening) {
     if (!downSince) downSince = Date.now();
     const down = Date.now() - downSince;
@@ -243,6 +251,46 @@ setInterval(() => {
   }
 }, 4000);
 
+// ===== Mode audio : enregistre le son, transcription faite ensuite par Claude =====
+let mr = null, stream = null, sess = 0, chunkN = 0, lastData = 0, actx = null, levelTimer = null;
+const idbP = new Promise((res, rej) => { try { const o = indexedDB.open('reunions-audio', 1); o.onupgradeneeded = () => o.result.createObjectStore('chunks', { keyPath: 'k' }); o.onsuccess = () => res(o.result); o.onerror = () => rej(o.error); } catch (e) { rej(e); } });
+const idbPut = async c => { const db = await idbP; return new Promise(r => { const t = db.transaction('chunks', 'readwrite'); t.objectStore('chunks').put(c); t.oncomplete = r; t.onerror = r; }); };
+const idbGet = async id => { const db = await idbP; return new Promise(r => { const q = db.transaction('chunks').objectStore('chunks').getAll(); q.onsuccess = () => r(q.result.filter(c => c.id === id).sort((a, b) => a.s - b.s || a.n - b.n)); q.onerror = () => r([]); }); };
+const idbDel = async id => { const db = await idbP; const all = await idbGet(id); const t = db.transaction('chunks', 'readwrite'); for (const c of all) t.objectStore('chunks').delete(c.k); };
+
+async function startAudio() {
+  try {
+    if (!stream || !stream.active) stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 } });
+  } catch (e) { $('status').textContent = 'Micro refusé. Autorisez le micro pour Safari dans Réglages, puis réessayez.'; $('alert').classList.remove('hidden'); return; }
+  const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+  const id = cur.id, s = ++sess; chunkN = 0;
+  try { mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : {}); } catch (e) { mr = new MediaRecorder(stream); }
+  cur.mime = mr.mimeType || type || 'audio/mp4'; cur.sessions = s; save();
+  const me = mr;
+  me.ondataavailable = e => { if (e.data && e.data.size) { lastData = Date.now(); const n = chunkN++; idbPut({ k: id + '_' + s + '_' + n, id, s, n, blob: e.data }); const m = meetings.find(x => x.id === id); if (m) { m.audioBytes = (m.audioBytes || 0) + e.data.size; save(); } } };
+  me.start(15000); lastData = Date.now();
+  $('status').textContent = 'J\'enregistre toute la salle…'; $('alert').classList.add('hidden');
+  setTimeout(veilleOn, 1500); meter();
+}
+function meter() {
+  try {
+    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = actx.createMediaStreamSource(stream), an = actx.createAnalyser(); an.fftSize = 512; src.connect(an);
+    const buf = new Uint8Array(an.fftSize); clearInterval(levelTimer);
+    levelTimer = setInterval(() => { an.getByteTimeDomainData(buf); let mx = 0; for (const v of buf) mx = Math.max(mx, Math.abs(v - 128)); $('level').style.width = Math.min(100, mx * 1.6) + '%'; }, 200);
+  } catch (e) {}
+}
+const stopAudio = () => new Promise(res => {
+  clearInterval(levelTimer); $('level').style.width = '0';
+  if (!mr || mr.state === 'inactive') { res(); return; }
+  const me = mr; mr = null; me.onstop = () => setTimeout(res, 300); try { me.stop(); } catch (e) { res(); }
+});
+// Surveillance du mode audio : relance si l'enregistrement s'est arrêté
+setInterval(() => {
+  if (!running || paused || !cur || cur.mode !== 'audio' || document.visibilityState !== 'visible') return;
+  if (!mr || mr.state === 'inactive' || Date.now() - lastData > 40000) { $('alert').classList.remove('hidden'); $('status').textContent = 'L\'enregistrement s\'est arrêté'; if (!mr || mr.state === 'inactive') { mr = null; startAudio(); } }
+}, 5000);
+
 function setPausedUI(p) {
   $('big').textContent = p ? 'Reprendre' : 'Pause';
   $('big').classList.toggle('on', !p);
@@ -250,30 +298,36 @@ function setPausedUI(p) {
 }
 
 function start() {
-  if (!SR) { $('noSR').classList.remove('hidden'); $('noSR').scrollIntoView(); return; }
+  const mode = $('mode').value;
+  if (mode === 'texte' && !SR) { $('noSR').classList.remove('hidden'); $('noSR').scrollIntoView(); return; }
   const people = $('people').value.split('\n').map(s => s.trim()).filter(Boolean);
   const lang = $('lang').value;
-  cur = { id: String(Date.now()), title: $('title').value.trim() || 'Réunion', people, lang, langName: $('lang').selectedOptions[0].textContent, date: Date.now(), duration: 0, segments: [] };
+  cur = { id: String(Date.now()), title: $('title').value.trim() || 'Réunion', people, lang, mode, langName: $('lang').selectedOptions[0].textContent, date: Date.now(), duration: 0, segments: [] };
   meetings.push(cur); save();
   $('recTitle').textContent = cur.title; $('lines').textContent = ''; $('interim').textContent = '';
   elapsedBefore = 0; startedAt = Date.now(); running = true; paused = false; listening = false; downSince = 0;
-  show('recS'); setPausedUI(false); keepAwake(); listen();
+  show('recS'); setPausedUI(false); keepAwake();
+  $('levelBox').classList.toggle('hidden', mode !== 'audio'); $('live').classList.toggle('hidden', mode === 'audio');
+  if (mode === 'audio') { sess = 0; startAudio(); } else listen();
   tick = setInterval(() => { $('timer').textContent = fmt(elapsed()); }, 500);
 }
 
 function togglePause() {
   if (!running) { running = true; paused = true; }
-  if (paused) { paused = false; startedAt = Date.now(); downSince = 0; listening = false; setPausedUI(false); keepAwake(); listen(); }
-  else { elapsedBefore = elapsed(); paused = true; const r = rec; rec = null; try { r && r.stop(); } catch (e) {} setPausedUI(true); }
+  const audio = cur && cur.mode === 'audio';
+  if (paused) { paused = false; startedAt = Date.now(); downSince = 0; listening = false; setPausedUI(false); keepAwake(); if (audio) { if (mr && mr.state === 'paused') { mr.resume(); lastData = Date.now(); } else startAudio(); } else listen(); }
+  else { elapsedBefore = elapsed(); paused = true; if (audio) { try { mr && mr.pause(); } catch (e) {} } else { const r = rec; rec = null; try { r && r.stop(); } catch (e) {} } setPausedUI(true); }
 }
 
-function stop() {
+async function stop() {
   cur.duration = elapsed(); running = false; paused = false;
   const r = rec; rec = null; try { r && r.stop(); } catch (e) {}
   clearInterval(tick);
   letSleep();
-  save(); const m = cur; cur = null; openEnd(m.id);
-  if (m.segments.length) upload(m);
+  const m = cur;
+  if (m.mode === 'audio') { $('stop').disabled = true; $('status').textContent = 'Finalisation…'; await stopAudio(); try { stream && stream.getTracks().forEach(t => t.stop()); } catch (e) {} stream = null; $('stop').disabled = false; }
+  save(); cur = null; openEnd(m.id);
+  if (m.mode === 'audio') uploadAudio(m); else if (m.segments.length) upload(m);
 }
 
 function promptFor(m) {
@@ -326,15 +380,48 @@ async function upload(m) {
   save(); if (endId === m.id) renderSend(m);
   return m.sendState === 'sent';
 }
+const blobB64 = b => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1] || ''); f.onerror = rej; f.readAsDataURL(b); });
+async function uploadAudio(m) {
+  if (!getTok()) return false;
+  m.sendState = 'sending'; m.done = m.done || []; save(); if (endId === m.id) renderSend(m);
+  try {
+    const chunks = await idbGet(m.id);
+    if (!chunks.length && !m.done.length) { m.sendState = 'error'; m.sendErr = 'aucun son enregistré'; save(); if (endId === m.id) renderSend(m); return false; }
+    const base = fileFor(m).path.replace('transcriptions/', 'audio/').replace(/\.md$/, '');
+    const PART = 8 * 1024 * 1024; const parts = [];
+    const sessions = [...new Set(chunks.map(c => c.s))];
+    for (const s of sessions) {
+      const blob = new Blob(chunks.filter(c => c.s === s).map(c => c.blob), { type: m.mime });
+      for (let i = 0, p = 1; i < blob.size; i += PART, p++) parts.push({ name: 's' + pad(s) + '-p' + String(p).padStart(3, '0') + '.bin', blob: blob.slice(i, i + PART) });
+    }
+    let i = 0;
+    for (const pt of parts) {
+      i++;
+      if (m.done.includes(pt.name)) continue;
+      if (endId === m.id) $('sendMsg').textContent = 'Envoi du son… ' + i + ' / ' + parts.length;
+      const r = await api('/contents/' + base + '/' + pt.name, { method: 'PUT', body: JSON.stringify({ message: 'Son : ' + m.title, content: await blobB64(pt.blob) }) });
+      if (!r.ok && r.status !== 422) throw new Error(r.status === 401 ? 'clé refusée' : 'erreur ' + r.status);
+      m.done.push(pt.name); save();
+    }
+    const info = ['# ' + m.title, '', '- Date : ' + dateFr(m.date), '- Durée : ' + fmt(m.duration || 0),
+      '- Participants connus : ' + (m.people.length ? m.people.join(', ') : 'non renseignés'), '- Langue : ' + (m.langName || 'Français'),
+      '- Code langue : ' + (m.lang || 'fr-FR'), '- Format : ' + m.mime, '- Parties : ' + parts.map(p => p.name).join(', '), ''].join('\n');
+    const r = await api('/contents/' + base + '/info.md', { method: 'PUT', body: JSON.stringify({ message: 'Réunion (son) : ' + m.title, content: b64(info) }) });
+    if (!r.ok && r.status !== 422) throw new Error('erreur ' + r.status);
+    m.sendState = 'sent'; save(); idbDel(m.id);
+  } catch (e) { m.sendState = 'error'; m.sendErr = e && e.message && !/fetch|network|load/i.test(e.message) ? e.message : 'pas de connexion internet'; }
+  save(); if (endId === m.id) renderSend(m);
+  return m.sendState === 'sent';
+}
 function renderSend(m) {
   const box = $('sendBox'), msg = $('sendMsg'), rt = $('retry');
   if (!getTok()) { box.classList.add('hidden'); return; }
   box.classList.remove('hidden'); rt.classList.add('hidden');
-  if (m.sendState === 'sent') msg.textContent = 'Transcription envoyée. Claude va préparer le compte rendu dans votre projet, et vous posera ses questions sur les voix.';
+  if (m.sendState === 'sent') msg.textContent = m.mode === 'audio' ? 'Son envoyé. Claude va transcrire la réunion, séparer les voix et préparer le compte rendu dans l\'heure.' : 'Transcription envoyée. Claude va préparer le compte rendu dans votre projet.';
   else if (m.sendState === 'sending') msg.textContent = 'Envoi en cours…';
   else { msg.textContent = 'Pas encore envoyée (' + (m.sendErr || 'en attente') + '). Elle repartira à la prochaine ouverture de l\'appli.'; rt.classList.remove('hidden'); }
 }
-const retryPending = () => { for (const m of meetings) if (m.sendState !== 'sent' && m.segments.length && m !== cur) upload(m); };
+const retryPending = () => { for (const m of meetings) if (m.sendState !== 'sent' && m !== cur) { if (m.mode === 'audio') uploadAudio(m); else if (m.segments.length) upload(m); } };
 function renderCfg() { $('cfgState').textContent = getTok() ? '· activé' : '· désactivé'; }
 
 $('tokSave').onclick = async () => {
@@ -349,14 +436,16 @@ $('tokSave').onclick = async () => {
   renderCfg(); retryPending();
 };
 $('tokDel').onclick = () => { try { localStorage.removeItem(TKEY); } catch (e) {} $('tokMsg').textContent = 'Clé effacée.'; renderCfg(); };
-$('retry').onclick = () => upload(endMeeting());
+$('retry').onclick = () => { const m = endMeeting(); m.mode === 'audio' ? uploadAudio(m) : upload(m); };
 
 let endId = null;
 function openEnd(id) {
   const m = meetings.find(x => x.id === id); if (!m) return;
   endId = id;
   $('endTitle').textContent = m.title;
-  $('endInfo').textContent = dateFr(m.date) + ' · ' + fmt(m.duration || 0) + ' · ' + m.segments.length + ' phrases';
+  const audio = m.mode === 'audio';
+  $('endInfo').textContent = dateFr(m.date) + ' · ' + fmt(m.duration || 0) + (audio ? ' · enregistrement audio' + (m.audioBytes ? ' (' + (m.audioBytes / 1048576).toFixed(1) + ' Mo)' : '') : ' · ' + m.segments.length + ' phrases');
+  $('manual').classList.toggle('hidden', audio); $('endText').classList.toggle('hidden', audio); $('endTextT').classList.toggle('hidden', audio);
   $('endText').textContent = m.segments.map(s => '[' + fmt(s.t) + '] ' + s.text).join('\n') || 'Aucun texte n\'a été capté.';
   renderSend(m);
   show('endS');
@@ -376,7 +465,7 @@ async function copyText() {
 $('go').onclick = start;
 $('big').onclick = togglePause;
 $('stop').onclick = stop;
-$('alert').onclick = () => { const old = rec; rec = null; try { old && old.abort(); } catch (e) {} listening = false; listen(); };
+$('alert').onclick = () => { if (cur && cur.mode === 'audio') { $('alert').classList.add('hidden'); if (mr && mr.state !== 'inactive') { try { mr.stop(); } catch (e) {} } mr = null; startAudio(); return; } const old = rec; rec = null; try { old && old.abort(); } catch (e) {} listening = false; listen(); };
 $('share').onclick = async () => {
   const m = endMeeting(), text = promptFor(m);
   if (navigator.share) {
@@ -399,6 +488,7 @@ $('del').onclick = () => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && running && !paused) { hiddenAt = Date.now(); if (!downSince) downSince = hiddenAt; }
+  if (document.visibilityState === 'visible' && running && !paused && cur && cur.mode === 'audio') { keepAwake(); if (!mr || mr.state === 'inactive') { mr = null; startAudio(); } return; }
   if (document.visibilityState === 'visible' && running && !paused) { keepAwake(); listening = false; const old = rec; rec = null; try { old && old.abort(); } catch (e) {} listen(); }
 });
 
