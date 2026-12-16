@@ -64,6 +64,17 @@ button.danger{background:var(--red)}
   <input id="title" placeholder="Ex. Réunion de chantier" autocomplete="off">
   <label for="people">Participants (facultatif)</label>
   <textarea id="people" placeholder="Un nom par ligne. Ça aide Claude à reconnaître qui parle."></textarea>
+  <label for="lang">Langue parlée pendant la réunion</label>
+  <select id="lang" style="width:100%;font:inherit;font-size:17px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;min-height:48px">
+    <option value="fr-FR">Français</option>
+    <option value="en-GB">Anglais</option>
+    <option value="de-CH">Allemand (Suisse)</option>
+    <option value="de-DE">Allemand</option>
+    <option value="it-IT">Italien</option>
+    <option value="es-ES">Espagnol</option>
+    <option value="pt-PT">Portugais</option>
+  </select>
+  <p class="mute" style="margin-top:4px">Le compte rendu sera toujours rédigé en français, avec la traduction si besoin.</p>
   <div id="noSR" class="msg hidden">La transcription n'est pas disponible ici. Ouvrez cette page dans <b>Safari</b> sur votre iPhone, et vérifiez que Siri et la dictée sont activés (Réglages, puis Général, puis Clavier, puis « Activer la dictée »).</div>
   <p style="margin-top:18px"><button class="main" id="go">Démarrer une réunion</button></p>
   <p class="tip">Avant de commencer : branchez le téléphone si possible, posez-le au milieu de la table et laissez cette appli ouverte. L'appli empêche l'écran de se mettre en veille. Ne le verrouillez pas vous-même et ne changez pas d'appli : l'iPhone n'autorise pas une page web à écouter écran verrouillé. Par sécurité, vous pouvez régler Réglages, Luminosité et affichage, Verrouillage automatique sur « Jamais » et baisser la luminosité.</p>
@@ -186,7 +197,7 @@ function addLine(seg) {
 function listen() {
   if (!running || paused) return;
   const r = new SR();
-  r.lang = 'fr-FR'; r.continuous = true; r.interimResults = true;
+  r.lang = (cur && cur.lang) || 'fr-FR'; r.continuous = true; r.interimResults = true;
   r.onresult = e => {
     if (!cur) return;
     let interim = '';
@@ -241,7 +252,8 @@ function setPausedUI(p) {
 function start() {
   if (!SR) { $('noSR').classList.remove('hidden'); $('noSR').scrollIntoView(); return; }
   const people = $('people').value.split('\n').map(s => s.trim()).filter(Boolean);
-  cur = { id: String(Date.now()), title: $('title').value.trim() || 'Réunion', people, date: Date.now(), duration: 0, segments: [] };
+  const lang = $('lang').value;
+  cur = { id: String(Date.now()), title: $('title').value.trim() || 'Réunion', people, lang, langName: $('lang').selectedOptions[0].textContent, date: Date.now(), duration: 0, segments: [] };
   meetings.push(cur); save();
   $('recTitle').textContent = cur.title; $('lines').textContent = ''; $('interim').textContent = '';
   elapsedBefore = 0; startedAt = Date.now(); running = true; paused = false; listening = false; downSince = 0;
@@ -273,7 +285,9 @@ function promptFor(m) {
     'Date : ' + dateFr(m.date) + ' (durée ' + fmt(m.duration || 0) + ')',
     m.people.length ? 'Participants connus : ' + m.people.join(', ') : 'Participants : non renseignés',
     '',
+    'Langue de la transcription : ' + (m.langName || 'Français'),
     'La transcription a été faite automatiquement par un iPhone : elle ne sépare pas les voix et peut contenir des erreurs de mots.',
+    'Rédige toujours le compte rendu en français. Si des passages sont dans une autre langue, traduis-les en français ; cite la phrase d\'origine seulement quand le mot exact compte.',
     'Avant de rédiger, repère les différents intervenants d\'après le contexte. Pour chaque voix que tu ne peux pas identifier, demande-moi son prénom et son nom en citant une phrase qu\'elle a dite. Attends mes réponses, puis rédige.',
     '',
     'Le compte rendu contient : les participants, les points abordés, les décisions prises, les actions à mener (qui, quoi, pour quand) et les points en suspens.',
@@ -296,7 +310,7 @@ function fileFor(m) {
   const d = new Date(m.date);
   const name = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + '_' + slug(m.title) + '.md';
   const body = ['# ' + m.title, '', '- Date : ' + dateFr(m.date), '- Durée : ' + fmt(m.duration || 0),
-    '- Participants connus : ' + (m.people.length ? m.people.join(', ') : 'non renseignés'), '', '## Transcription', '',
+    '- Participants connus : ' + (m.people.length ? m.people.join(', ') : 'non renseignés'), '- Langue : ' + (m.langName || 'Français'), '', '## Transcription', '',
     m.segments.map(s => '[' + fmt(s.t) + '] ' + s.text).join('\n') || '(vide)', ''].join('\n');
   return { path: 'transcriptions/' + name, body };
 }
